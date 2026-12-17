@@ -56,6 +56,7 @@ class St(IntEnum):  # offsets in the 64 B IN report
     BUFS = 0x10
     DEVS = 0x11
     RESP = 0x12
+    BUTTON = 0x18
     APPS = 0x20
     PING = 0x24
     CMDS = 0x2F
@@ -76,6 +77,15 @@ class Req(IntEnum):  # dongle -> host requests
     KEY = 0x12
     KEYFRAME = 0x18
     RATE = 0x26
+
+
+class Key(IntEnum):  # IN[0x38] of a Req.KEY request (presenter buttons)
+    PGDN = 1
+    PGUP = 2
+    ESC = 3
+
+
+KEYSYM = {Key.PGDN: "Next", Key.PGUP: "Prior", Key.ESC: "Escape"}
 
 
 class Cmd(IntEnum):  # (group, cmd) pairs; group in comment
@@ -146,6 +156,7 @@ class Dongle:
         self.st = bytes(Size.IN_REPORT)
         self.timed_out = False
         self.nacks = 0
+        self.pos = None  # callable -> (x, y) | None; set while mouse mode is on
 
     # raw io
     def _write(self, b):
@@ -162,7 +173,9 @@ class Dongle:
             if not select.select([self.fd], [], [], left)[0]:
                 return None
             d = os.read(self.fd, 4096)
-            if len(d) == Size.IN_REPORT and d[0] == 1:  # skip mouse/touch
+            if d[:1] not in (b"\1", b"\2", b"\3"):  # mouse/touch are 2/3
+                log(f"unexpected HID report id={d[0] if d else None} len={len(d)}", hexs(d, 24))
+            if len(d) == Size.IN_REPORT and d[0] == 1:
                 self.st = d
                 self.timed_out = False
                 if d[St.OK] != 1:
@@ -186,12 +199,19 @@ class Dongle:
         return self.st[St.BUFS]
 
     # polling: 2048 B write, then one IN report
-    def poll(self, flag=0, timeout=3.0):
+    def poll_report(self, flag=0):
         b = bytearray(b"\xe6" * Size.REPORT)
         b[0:4] = b"\x01\0\0\0"
         b[4:8] = MAGIC
         b[8] = flag
-        self._write(b)
+        pos = self.pos() if self.pos else None
+        if pos:  # host cursor, BE16 x,y relative to the grabbed area
+            b[9] = 0
+            b[10:14] = struct.pack(">HH", pos[0] & 0xFFFF, pos[1] & 0xFFFF)
+        return b
+
+    def poll(self, flag=0, timeout=3.0):
+        self._write(self.poll_report(flag))
         r = self._read_in(timeout)
         return r is not None and r[St.OK] == 1
 
@@ -564,7 +584,11 @@ class VirtualSink:
 
     def __enter__(self):
         sinks = pactl("list", "short", "sinks") or ""
-        if not any(l.split("\t")[1:2] == [SINK] for l in sinks.splitlines()):
+        if any(l.split("\t")[1:2] == [SINK] for l in sinks.splitlines()):  # leftover of a killed run: adopt
+            for l in (pactl("list", "short", "modules") or "").splitlines():
+                if "module-null-sink" in l and f"sink_name={SINK}" in l:
+                    self.module = l.split("\t")[0]
+        else:
             self.module = pactl("load-module", "module-null-sink", f"sink_name={SINK}",
                                 "sink_properties=device.description=USBDisplay",
                                 "channels=2", "rate=48000")
@@ -573,6 +597,9 @@ class VirtualSink:
             log(f"virtual sink '{SINK}' created")
         if self.route:
             self.prev = pactl("get-default-sink")
+            if self.prev == SINK:  # stale from a killed run: pick a real output instead
+                real = [l.split("\t")[1] for l in sinks.splitlines() if l.split("\t")[1:2] and l.split("\t")[1] != SINK]
+                self.prev = real[0] if real else None
             pactl("set-default-sink", SINK)
             log(f"default output: {SINK} (was {self.prev})")
         return SINK + ".monitor"
@@ -584,6 +611,45 @@ class VirtualSink:
         if self.module:
             pactl("unload-module", self.module)
             log("virtual sink removed")
+
+
+def key_for(args):
+    """X keysym name for a Req.KEY request (args[0:4] LE == 1, args[4] = key), else None."""
+    if len(args) > 4 and struct.unpack_from("<I", args)[0] == 1:
+        try:
+            return KEYSYM.get(Key(args[4]))
+        except ValueError:
+            return None
+    return None
+
+
+class HostInput:
+    """X11 side of input: cursor position for polls, key presses for dongle requests."""
+
+    def __init__(self, display, origin):
+        from Xlib import X, XK, display as xdisplay
+        from Xlib.ext import xtest
+        self.X, self.XK, self.xtest = X, XK, xtest
+        self.dpy = xdisplay.Display(display)
+        self.root = self.dpy.screen().root
+        self.ox, self.oy = origin
+        if not self.dpy.has_extension("XTEST"):
+            raise RuntimeError("X server has no XTEST extension")
+
+    def cursor(self):
+        p = self.root.query_pointer()
+        if p.root_x < self.ox:
+            return None
+        return p.root_x - self.ox, p.root_y - self.oy
+
+    def key(self, keysym_name):
+        code = self.dpy.keysym_to_keycode(self.XK.string_to_keysym(keysym_name))
+        if not code:
+            return False
+        for ev in (self.X.KeyPress, self.X.KeyRelease):
+            self.xtest.fake_input(self.dpy, ev, code)
+        self.dpy.sync()
+        return True
 
 
 def parse_grab(s):
@@ -612,8 +678,8 @@ def out_size(res, src):
 
 def end_session(d, wait=5.0):
     """Stop a stale/previous session so the dongle drops from sharing (7) to connected (6)."""
-    d.set(4, Cmd.STOP_REQ, b"\0")
-    d.set(3, Cmd.MOUSE, b"\0")
+    if d.set(4, Cmd.STOP_REQ, b"\0") is not None:
+        d.set(3, Cmd.MOUSE, b"\0")
     end = time.monotonic() + wait
     while time.monotonic() < end:
         d.poll()
@@ -662,15 +728,16 @@ def connect(d, a):
     return fps, res
 
 
-def announce(d, w, h):
+def announce(d, w, h, hin=None):
     r = d.set(4, Cmd.SIZE, struct.pack("<HH", w, h))
     log(f"size {w}x{h}:", "ok" if r is not None else "fail")
-    d.set(3, Cmd.MOUSE, b"\0")
+    d.set(3, Cmd.MOUSE, b"\1" if hin else b"\0")
+    d.pos = hin.cursor if hin else None
 
 
-def stream(d, a, fps, res, seconds=None, audio_src=None):
+def stream(d, a, fps, res, seconds=None, audio_src=None, hin=None):
     w, h = out_size(res, a.src)
-    announce(d, w, h)
+    announce(d, w, h, hin)
     for _ in range(4):  # initial dongle request: serve it before audio/video start flowing
         d.poll()
         if d.st[St.RESP] != 1:
@@ -679,11 +746,12 @@ def stream(d, a, fps, res, seconds=None, audio_src=None):
         if code == Req.RATE and 0 < args[0] < 60 and 0 < args[1] < 6 and (args[0], args[1]) != (fps, res):
             fps, res = args[0], args[1]
             w, h = out_size(res, a.src)
-            announce(d, w, h)
+            announce(d, w, h, hin)
         log("initial request", code, args[:2].hex())
     enc = make_encoder(a, w, h, fps)
     aenc = AudioEncoder(audio_src) if audio_src else None
     clock, afails, started, last_key = AudioClock(a.audio_delay), 0, False, 0.0
+    btn = d.st[St.BUTTON]
     log(f"streaming {w}x{h}@{fps} {a.bitrate} Mbit/s" + (f" + audio from {audio_src}" if aenc else ""))
     t0, sps, pps, fails, need_idr = time.monotonic(), None, None, 0, False
     try:
@@ -758,15 +826,24 @@ def stream(d, a, fps, res, seconds=None, audio_src=None):
                     fps, res = nf, nr
                     enc.stop()
                     w, h = out_size(res, a.src)
-                    announce(d, w, h)
+                    announce(d, w, h, hin)
                     enc = make_encoder(a, w, h, fps)
                     need_idr = True
                 elif code == Req.KEY:
-                    log("key press request", args.hex())
+                    name = key_for(args)
+                    log("key press request", args.hex(), "->", name)
+                    if name and hin:
+                        hin.key(name)
+                else:
+                    log(f"unhandled request {code:#x}", args.hex())
+            if d.st[St.BUTTON] != btn:
+                btn = d.st[St.BUTTON]
+                log(f"dongle button state {btn:#x}")
     finally:
         enc.stop()
         if aenc:
             aenc.stop()
+        d.pos = None
         d.recover()
         d.set(4, Cmd.STOP_REQ, b"\0")
         d.set(3, Cmd.MOUSE, b"\0")
@@ -886,6 +963,16 @@ def selftest(a):
                     forced_at = len(types)
     enc.stop()
     assert 5 in types[forced_at:forced_at + 3], f"forced IDR missing: {types[:12]}"
+    pr = Dongle(None)
+    assert pr.poll_report(1)[8] == 1 and pr.poll_report()[10:14] == b"\xe6" * 4
+    pr.pos = lambda: (1234, 45)
+    r = pr.poll_report()
+    assert r[9] == 0 and r[10:14] == bytes([0x04, 0xD2, 0, 45]) and r[14] == 0xE6, r[:16].hex()
+    pr.pos = lambda: (-1, -2)
+    assert pr.poll_report()[10:14] == b"\xff\xff\xff\xfe"
+    assert key_for(bytes([1, 0, 0, 0, 1])) == "Next" and key_for(bytes([1, 0, 0, 0, 2])) == "Prior"
+    assert key_for(bytes([1, 0, 0, 0, 3])) == "Escape" and key_for(bytes([1, 0, 0, 0, 9])) is None
+    assert key_for(bytes([2, 0, 0, 0, 1])) is None
     w = FakeDongle()
     w._write(w.build(Msg.VIDEO, bytes(200000), Timeout.VIDEO)[0])  # first report only: wedged
     assert not w._q
@@ -909,6 +996,7 @@ def main():
     ap.add_argument("--wait", type=float, default=30, help="seconds to wait for sink")
     ap.add_argument("--minimal", action="store_true", help="skip cosmetic setup commands")
     ap.add_argument("--bundle-idr", action="store_true", help="send SPS+PPS+IDR in one message like OpenH264 path")
+    ap.add_argument("--no-input", action="store_true", help="no cursor position in polls, no key injection")
     ap.add_argument("--cli-encoder", action="store_true", help="use plain ffmpeg x264 (no forced key frames)")
     ap.add_argument("--audio", action="store_true",
                     help="send desktop audio as MP3 via virtual sink 'usbdisplay' (made default output while running)")
@@ -951,12 +1039,18 @@ def main():
     signal.signal(signal.SIGINT, signal.default_int_handler)  # bg shells ignore it
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     fps, res = connect(d, a)
+    hin = None
+    if not a.no_input:
+        try:
+            hin = HostInput(a.display, a.src[2:])
+        except Exception as e:  # no python-xlib / no X
+            log("input disabled:", e)
     with contextlib.ExitStack() as stack:
         src = None
         if a.audio:
             src = a.audio_source or stack.enter_context(VirtualSink(not a.no_route))
         try:
-            stream(d, a, fps, res, audio_src=src)
+            stream(d, a, fps, res, audio_src=src, hin=hin)
         except KeyboardInterrupt:
             log("stopped")
 

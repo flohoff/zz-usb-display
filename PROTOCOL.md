@@ -227,7 +227,17 @@ Dongle requests (fetch with query cmd 3, code in `IN[0x33]`) **[obs, FUN_0059715
 
 ## 9. Linux sender
 
-`usbdisplay.py` implements the above (ffmpeg x11grab + libx264 baseline, no audio, no cursor-pos/touch).
+`usbdisplay.py` implements the above (x11grab + x264 baseline, MP3 audio, forced IDR, cursor
+position in polls, presenter keys). Not implemented: touch/mouse mapping of the sink's input.
+Cursor: `3/0x21=1`, then each poll carries `byte9=0`, x, y as BE16 at 10..13, unscaled, relative
+to the grabbed area's origin; Windows omits it when x < origin **[obs]**. Mouse mode on does not
+disturb video **[hw]**. Keys: `0x12` request, `args[0:4]`==1 LE, `args[4]` 1/2/3 -> PgDn/PgUp/Esc
+(`keybd_event` VK_NEXT/VK_PRIOR/VK_ESCAPE); the sender injects them with XTEST **[obs, X11 tested]**.
+No other key path **[hw]**: the HID descriptor has no keyboard or consumer-control page; with
+letters, Enter, arrows and media keys pressed, the dongle sent no request, button change or extra
+report. Only the three presenter keys exist.
+Sink mouse/touch (reports 2, 3) arrive as a normal evdev absolute device; X maps it to the whole
+screen, so it only matches a full-screen grab **[inf]**.
 `selftest` checks framing against a fake dongle. `99-usbdisplay.rules` gives `plugdev` access to hidraw.
 Verified on hardware (FW V2.4.7, 1080p25 via HDMI grabber): handshake, video, stop.
 
