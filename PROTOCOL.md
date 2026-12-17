@@ -163,7 +163,9 @@ until state 6, then start normally.
 
 Link state `IN[0x11]` (from the Windows UI strings): 0,1 = launching, 2..5 = connecting
 receiver, 6 = connected, 7 = sharing; 0xFF.. = no device. So the dongle sends to a separate
-receiver; commands need >= 5, video needs 7. `IN[0x18]` carries the dongle button state.
+receiver; commands need >= 5, video needs 7. `IN[0x18]` carries the dongle button state: press `0x05` (edge+held), held `0x01`, release `0x08`,
+idle `0x00` **[hw]**; release < ~1 s after press = click (Windows: start/stop sharing), longer = long
+press (Windows: separate action, unknown). Edge values last one poll, so poll at <= 20 ms when idle.
 Observed idle report on hardware (FW `V2.4.7`, no receiver, after a plain poll, devs=0):
 `bufs=3, IN[0x0F]=0x6C (unknown), IN[0x20]=2, IN[0x24]=0xFFFFFFFF`. **[obs, hardware]**
 

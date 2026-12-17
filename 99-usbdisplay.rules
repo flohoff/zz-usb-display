@@ -1,2 +1,4 @@
 # /etc/udev/rules.d/99-usbdisplay.rules ; then: udevadm control --reload && replug
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="efef", ATTRS{idProduct}=="0036", MODE="0660", GROUP="plugdev"
+# start the tray app (user service) when the dongle appears
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="efef", ATTR{idProduct}=="0036", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="usbdisplay-tray.service"

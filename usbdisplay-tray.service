@@ -1,0 +1,5 @@
+[Unit]
+Description=USBDisplay tray
+
+[Service]
+ExecStart=/usr/bin/python3 @DIR@/usbdisplay-tray.py --exit-on-unplug

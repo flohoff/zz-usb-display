@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=USBDisplay
+Comment=Tray app for the pangn USBDisplay dongle
+Exec=/usr/bin/python3 @DIR@/usbdisplay-tray.py --only-if-present --exit-on-unplug
+Icon=video-display
+Terminal=false
+X-GNOME-Autostart-enabled=true

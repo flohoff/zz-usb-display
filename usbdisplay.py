@@ -66,6 +66,13 @@ class St(IntEnum):  # offsets in the 64 B IN report
     DATA = 0x38
 
 
+class Btn(IntEnum):  # IN[BUTTON] bits; press = 0x5, held = 0x1, release = 0x8
+    HELD = 1
+    PRESS = 4
+    RELEASE = 8
+    LONG_MS = 1000
+
+
 class Dev(IntEnum):  # IN[DEVS] thresholds
     PING_MIN = 2
     CMD_MIN = 5
@@ -157,6 +164,8 @@ class Dongle:
         self.timed_out = False
         self.nacks = 0
         self.pos = None  # callable -> (x, y) | None; set while mouse mode is on
+        self.clicks = self.long_presses = 0  # dongle button, counted from IN reports
+        self._t_press = None
 
     # raw io
     def _write(self, b):
@@ -176,6 +185,7 @@ class Dongle:
             if d[:1] not in (b"\1", b"\2", b"\3"):  # mouse/touch are 2/3
                 log(f"unexpected HID report id={d[0] if d else None} len={len(d)}", hexs(d, 24))
             if len(d) == Size.IN_REPORT and d[0] == 1:
+                self._button(d[St.BUTTON])
                 self.st = d
                 self.timed_out = False
                 if d[St.OK] != 1:
@@ -185,6 +195,17 @@ class Dongle:
                 elif self.verbose:
                     log("IN ", hexs(d))
                 return d
+
+    def _button(self, b):
+        now = time.monotonic()
+        if b & Btn.PRESS:
+            self._t_press = now
+        if b & Btn.RELEASE and self._t_press is not None:
+            if (now - self._t_press) * 1000 < Btn.LONG_MS:
+                self.clicks += 1
+            else:
+                self.long_presses += 1
+            self._t_press = None
 
     # status accessors
     def u32(self, off):
@@ -728,6 +749,13 @@ def connect(d, a):
     return fps, res
 
 
+def requested(a, fps, res, args):
+    """Dongle's rate/res request; explicit --fps/--res win, invalid values keep the current ones."""
+    nf = args[0] if 0 < args[0] < 60 and not a.fps_set else fps
+    nr = args[1] if 0 < args[1] < 6 and not a.res_set else res
+    return nf, nr
+
+
 def announce(d, w, h, hin=None):
     r = d.set(4, Cmd.SIZE, struct.pack("<HH", w, h))
     log(f"size {w}x{h}:", "ok" if r is not None else "fail")
@@ -743,8 +771,8 @@ def stream(d, a, fps, res, seconds=None, audio_src=None, hin=None):
         if d.st[St.RESP] != 1:
             break
         code, args = d.fetch_request()
-        if code == Req.RATE and 0 < args[0] < 60 and 0 < args[1] < 6 and (args[0], args[1]) != (fps, res):
-            fps, res = args[0], args[1]
+        if code == Req.RATE and requested(a, fps, res, args) != (fps, res):
+            fps, res = requested(a, fps, res, args)
             w, h = out_size(res, a.src)
             announce(d, w, h, hin)
         log("initial request", code, args[:2].hex())
@@ -752,6 +780,7 @@ def stream(d, a, fps, res, seconds=None, audio_src=None, hin=None):
     aenc = AudioEncoder(audio_src) if audio_src else None
     clock, afails, started, last_key = AudioClock(a.audio_delay), 0, False, 0.0
     btn = d.st[St.BUTTON]
+    d.clicks = 0
     log(f"streaming {w}x{h}@{fps} {a.bitrate} Mbit/s" + (f" + audio from {audio_src}" if aenc else ""))
     t0, sps, pps, fails, need_idr = time.monotonic(), None, None, 0, False
     try:
@@ -816,9 +845,7 @@ def stream(d, a, fps, res, seconds=None, audio_src=None, hin=None):
                         last_key = time.monotonic()
                         log("key frame requested:", "forcing IDR" if enc.force_key() else "next GOP (no PyAV)")
                 elif code == Req.RATE:
-                    nf, nr = args[0], args[1]
-                    nf = nf if 0 < nf < 60 else fps
-                    nr = nr if 0 < nr < 6 else res
+                    nf, nr = requested(a, fps, res, args)
                     if (nf, nr) == (fps, res):
                         log("rate/res unchanged")
                         continue
@@ -839,6 +866,9 @@ def stream(d, a, fps, res, seconds=None, audio_src=None, hin=None):
             if d.st[St.BUTTON] != btn:
                 btn = d.st[St.BUTTON]
                 log(f"dongle button state {btn:#x}")
+            if a.click_stops and d.clicks:
+                log("dongle button click: stopping")
+                break
     finally:
         enc.stop()
         if aenc:
@@ -996,6 +1026,7 @@ def main():
     ap.add_argument("--wait", type=float, default=30, help="seconds to wait for sink")
     ap.add_argument("--minimal", action="store_true", help="skip cosmetic setup commands")
     ap.add_argument("--bundle-idr", action="store_true", help="send SPS+PPS+IDR in one message like OpenH264 path")
+    ap.add_argument("--click-stops", action="store_true", help="stop sharing on a dongle button click")
     ap.add_argument("--no-input", action="store_true", help="no cursor position in polls, no key injection")
     ap.add_argument("--cli-encoder", action="store_true", help="use plain ffmpeg x264 (no forced key frames)")
     ap.add_argument("--audio", action="store_true",
@@ -1024,12 +1055,12 @@ def main():
         last, end = None, time.monotonic() + a.wait
         while time.monotonic() < end:
             if d.poll():
-                cur = (d.devs, d.bufs, d.u32(St.APPS), d.st[St.RESP], d.st[St.CMDS])
+                cur = (d.devs, d.bufs, d.u32(St.APPS), d.st[St.RESP], d.st[St.CMDS], d.u32(St.BUTTON))
                 if cur != last:
                     log(f"{time.strftime('%H:%M:%S')} devs={cur[0]} bufs={cur[1]:#x} "
-                        f"apps={cur[2]} resp={cur[3]} cmds={cur[4]} | {hexs(d.st, 48)}")
+                        f"apps={cur[2]} resp={cur[3]} cmds={cur[4]} btn={cur[5]:#x} | {hexs(d.st, 48)}")
                     last = cur
-            time.sleep(0.05)
+            time.sleep(0.02)
         return
     if a.cmd == "probe":
         ok = d.poll(0)

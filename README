@@ -1,3 +1,8 @@
+pangn USBDisplay (efef:0036) Linux sender. Protocol: PROTOCOL.md
 
-Bus 002 Device 026: ID efef:0036 Linux 2.6.35.3-FINAL-release with pangn USBDisplay
+  ./install.sh                 tray autostart (user unit + login entry), prints the udev step
+  ./usbdisplay-tray.py         tray app: menu, dongle button starts/stops sharing
+  ./usbdisplay.py send --audio command line sender; selftest = no hardware
 
+Deps: ffmpeg, python3-av, python3-xlib, python3-gi + gir1.2-ayatanaappindicator3-0.1
+(GNOME also needs an AppIndicator shell extension). Config: ~/.config/usbdisplay/config.json
