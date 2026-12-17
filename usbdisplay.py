@@ -3,13 +3,14 @@
 
   usbdisplay.py probe              poll status once
   usbdisplay.py watch [--wait S]   reset + poll, print link state changes
-  usbdisplay.py send [options]     handshake + stream X11 screen (ffmpeg/x264)
+  usbdisplay.py send [options]     handshake + stream X11 screen (+ --audio)
   usbdisplay.py selftest           fake dongle + test pattern, no hardware
 
-Untested against real hardware: control sequence is from static RE.
+Video: ffmpeg grab -> x264 via PyAV (forced IDR on dongle request); --cli-encoder = plain ffmpeg.
 """
 import argparse
 import contextlib
+from fractions import Fraction
 import glob
 import os
 import re
@@ -359,16 +360,32 @@ class NalSplitter:
         return out
 
 
+def video_input(a, fps):
+    sw, sh, ox, oy = a.src
+    if a.source == "testsrc":
+        return ["-re", "-f", "lavfi", "-i", f"testsrc2=size={sw}x{sh}:rate={fps}"]
+    return ["-f", "x11grab", "-framerate", str(fps), "-draw_mouse", "1",
+            "-video_size", f"{sw}x{sh}", "-i", f"{a.display}+{ox},{oy}"]
+
+
+def split_annexb(b):
+    """All NAL units of one Annex-B access unit (start codes stripped)."""
+    pos = []
+    i = b.find(b"\0\0\1")
+    while i >= 0:
+        pos.append(i)
+        i = b.find(b"\0\0\1", i + 3)
+    ends = pos[1:] + [len(b)]
+    return [b[p + 3:e].rstrip(b"\0") for p, e in zip(pos, ends)]
+
+
 class Encoder:
+    """ffmpeg CLI x264 (fallback): cannot force key frames."""
+
     def __init__(self, a, w, h, fps):
         self.a, self.w, self.h, self.fps = a, w, h, fps
         self.split = NalSplitter()
-        sw, sh, ox, oy = a.src
-        if a.source == "testsrc":
-            inp = ["-re", "-f", "lavfi", "-i", f"testsrc2=size={sw}x{sh}:rate={fps}"]
-        else:
-            inp = ["-f", "x11grab", "-framerate", str(fps), "-draw_mouse", "1",
-                   "-video_size", f"{sw}x{sh}", "-i", f"{a.display}+{ox},{oy}"]
+        inp = video_input(a, fps)
         br = int(a.bitrate * 1_000_000)
         gop = max(fps * a.gop, 1)
         cmd = ["ffmpeg", "-loglevel", "error", "-nostdin", *inp,
@@ -385,9 +402,77 @@ class Encoder:
         d = os.read(self.fd, 1 << 16)
         return self.split.feed(d) if d else None
 
+    def force_key(self):
+        return False
+
     def stop(self):
         self.p.kill()
         self.p.wait()
+
+
+class AvEncoder:
+    """ffmpeg grabs raw I420; x264 runs in-process via PyAV so IDRs can be forced."""
+
+    def __init__(self, a, w, h, fps):
+        import av
+        import numpy
+        self.np, self.av = numpy, av
+        self.w, self.h = w, h
+        self.size = w * h * 3 // 2
+        self.buf, self.n, self.force = bytearray(), 0, False
+        br = int(a.bitrate * 1_000_000)
+        gop = max(fps * a.gop, 1)
+        c = av.CodecContext.create("libx264", "w")
+        c.width, c.height, c.pix_fmt = w, h, "yuv420p"
+        c.time_base, c.framerate = Fraction(1, fps), Fraction(fps, 1)
+        c.bit_rate, c.gop_size, c.max_b_frames, c.thread_count = br, gop, 0, 1  # 1 thread: no delay
+        c.options = {"preset": "ultrafast", "tune": "zerolatency", "profile": "baseline",
+                     "forced-idr": "1", "maxrate": str(br), "bufsize": str(br // 8),
+                     "x264-params": f"repeat-headers=1:aud=0:scenecut=0:keyint={gop}:min-keyint={gop}:slices=1:sliced-threads=0"}
+        c.open()
+        self.ctx = c
+        cmd = ["ffmpeg", "-loglevel", "error", "-nostdin", *video_input(a, fps),
+               "-vf", f"scale={w}:{h},format=yuv420p", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"]
+        self.p = subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=0)
+        self.fd = self.p.stdout.fileno()
+
+    def read(self):
+        d = os.read(self.fd, min(self.size - len(self.buf), 1 << 20))
+        if not d:
+            return None
+        self.buf += d
+        out = []
+        while len(self.buf) >= self.size:
+            raw = bytes(self.buf[:self.size])
+            del self.buf[:self.size]
+            out += self._encode(raw)
+        return out
+
+    def _encode(self, raw):
+        arr = self.np.frombuffer(raw, self.np.uint8).reshape(self.h * 3 // 2, self.w)
+        f = self.av.VideoFrame.from_ndarray(arr, format="yuv420p")
+        f.pts, self.n = self.n, self.n + 1
+        if self.force:
+            f.pict_type = self.av.video.frame.PictureType.I
+            self.force = False
+        return [n for pkt in self.ctx.encode(f) for n in split_annexb(bytes(pkt))]
+
+    def force_key(self):
+        self.force = True
+        return True
+
+    def stop(self):
+        self.p.kill()
+        self.p.wait()
+
+
+def make_encoder(a, w, h, fps):
+    if not a.cli_encoder:
+        try:
+            return AvEncoder(a, w, h, fps)
+        except ImportError:
+            log("python3-av/numpy missing: key frame requests cannot be honoured")
+    return Encoder(a, w, h, fps)
 
 
 class Mp3Splitter:
@@ -596,9 +681,9 @@ def stream(d, a, fps, res, seconds=None, audio_src=None):
             w, h = out_size(res, a.src)
             announce(d, w, h)
         log("initial request", code, args[:2].hex())
-    enc = Encoder(a, w, h, fps)
+    enc = make_encoder(a, w, h, fps)
     aenc = AudioEncoder(audio_src) if audio_src else None
-    clock, afails, started = AudioClock(a.audio_delay), 0, False
+    clock, afails, started, last_key = AudioClock(a.audio_delay), 0, False, 0.0
     log(f"streaming {w}x{h}@{fps} {a.bitrate} Mbit/s" + (f" + audio from {audio_src}" if aenc else ""))
     t0, sps, pps, fails, need_idr = time.monotonic(), None, None, 0, False
     try:
@@ -651,6 +736,7 @@ def stream(d, a, fps, res, seconds=None, audio_src=None):
                     if fails > 3:
                         sys.exit("too many send failures")
                     d.reset()
+                    enc.force_key()
                     need_idr = True
             if d.st[St.RESP] == 1:
                 code, args = d.fetch_request()
@@ -658,7 +744,9 @@ def stream(d, a, fps, res, seconds=None, audio_src=None):
                     log("dongle requested stop")
                     break
                 if code == Req.KEYFRAME:
-                    log("key frame requested (next GOP)")
+                    if time.monotonic() - last_key > 0.5:
+                        last_key = time.monotonic()
+                        log("key frame requested:", "forcing IDR" if enc.force_key() else "next GOP (no PyAV)")
                 elif code == Req.RATE:
                     nf, nr = args[0], args[1]
                     nf = nf if 0 < nf < 60 else fps
@@ -671,7 +759,7 @@ def stream(d, a, fps, res, seconds=None, audio_src=None):
                     enc.stop()
                     w, h = out_size(res, a.src)
                     announce(d, w, h)
-                    enc = Encoder(a, w, h, fps)
+                    enc = make_encoder(a, w, h, fps)
                     need_idr = True
                 elif code == Req.KEY:
                     log("key press request", args.hex())
@@ -784,6 +872,20 @@ def selftest(a):
     assert 25 < span < 27.5, f"audio pts step {span:.2f} ms"
     seqs = [m[1] for m in d.msgs]
     assert seqs == sorted(seqs), "sequence not monotonic"
+    enc = make_encoder(a, 320, 180, 15)
+    assert isinstance(enc, AvEncoder), "PyAV encoder not used"
+    types, forced_at = [], None
+    t_end = time.monotonic() + 6
+    while time.monotonic() < t_end and len(types) < 60:
+        for nal in enc.read() or []:
+            t = nal[0] & 31
+            if t in (1, 5):
+                types.append(t)
+                if len(types) == 4:
+                    enc.force_key()
+                    forced_at = len(types)
+    enc.stop()
+    assert 5 in types[forced_at:forced_at + 3], f"forced IDR missing: {types[:12]}"
     w = FakeDongle()
     w._write(w.build(Msg.VIDEO, bytes(200000), Timeout.VIDEO)[0])  # first report only: wedged
     assert not w._q
@@ -807,6 +909,7 @@ def main():
     ap.add_argument("--wait", type=float, default=30, help="seconds to wait for sink")
     ap.add_argument("--minimal", action="store_true", help="skip cosmetic setup commands")
     ap.add_argument("--bundle-idr", action="store_true", help="send SPS+PPS+IDR in one message like OpenH264 path")
+    ap.add_argument("--cli-encoder", action="store_true", help="use plain ffmpeg x264 (no forced key frames)")
     ap.add_argument("--audio", action="store_true",
                     help="send desktop audio as MP3 via virtual sink 'usbdisplay' (made default output while running)")
     ap.add_argument("--audio-source", help="capture this existing pulse/pipewire source instead of the virtual sink")

@@ -92,7 +92,9 @@ Stream properties:
   NAL type 14 (prefix) is dropped **[obs, FUN_00598650]**.
 - Source: D3D9 screen grab, BGRA32, cursor drawn in by the host; scaled/converted to YUV with swscale **[obs]**.
 - Max 60 fps. Default bitrate 8 Mbit/s (5 Mbit/s for host type 4/0xB, 20 fps) **[inf]**.
-- Key frame on start and when the device asks (type 0x18, below).
+- Key frame on start and when the device asks (type 0x18, below). Linux sender forces an IDR
+  on the next frame (PyAV `pict_type=I` + x264 `forced-idr`; needs 1 encoder thread, else x264
+  delays output ~6 frames); verified on hardware.
 - Profile / GOP / rate-control details: not extracted **[?]**.
 
 Resolution code (device request -> encoded size, clamped to source) **[obs, FUN_00595310]**:
