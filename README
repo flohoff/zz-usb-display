@@ -4,5 +4,8 @@ pangn USBDisplay (efef:0036) Linux sender. Protocol: PROTOCOL.md
   ./usbdisplay-tray.py         tray app: menu, dongle button starts/stops sharing
   ./usbdisplay.py send --audio command line sender; selftest = no hardware
 
+Debian package (zz-usb-display): gbp buildpackage, see debian/ (installs the udev rule, user unit, autostart)
+
 Deps: ffmpeg, python3-av, python3-xlib, python3-gi + gir1.2-ayatanaappindicator3-0.1
 (GNOME also needs an AppIndicator shell extension). Config: ~/.config/usbdisplay/config.json
+License: CC0-1.0 (LICENSE)

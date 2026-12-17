@@ -23,7 +23,7 @@ gi.require_version("AyatanaAppIndicator3", "0.1")
 from gi.repository import GLib, Gtk
 from gi.repository import AyatanaAppIndicator3 as AppIndicator
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import usbdisplay as ud  # noqa: E402
 

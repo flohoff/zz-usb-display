@@ -1,0 +1,30 @@
+#!/usr/bin/make -f
+LIB = debian/zz-usb-display/usr/lib/usbdisplay
+
+%:
+	dh $@
+
+override_dh_auto_build:
+
+override_dh_auto_test:
+	python3 usbdisplay.py selftest
+
+override_dh_auto_install:
+	install -D -m 755 usbdisplay.py $(LIB)/usbdisplay.py
+	install -D -m 755 usbdisplay-tray.py $(LIB)/usbdisplay-tray.py
+	install -d debian/zz-usb-display/usr/bin
+	ln -s ../lib/usbdisplay/usbdisplay.py debian/zz-usb-display/usr/bin/usbdisplay
+	ln -s ../lib/usbdisplay/usbdisplay-tray.py debian/zz-usb-display/usr/bin/usbdisplay-tray
+	install -d debian/zz-usb-display/usr/lib/systemd/user debian/zz-usb-display/etc/xdg/autostart
+	perl -pe 's|\@DIR\@|/usr/lib/usbdisplay|g' usbdisplay-tray.service \
+		> debian/zz-usb-display/usr/lib/systemd/user/usbdisplay-tray.service
+	perl -pe 's|\@DIR\@|/usr/lib/usbdisplay|g' usbdisplay-tray.desktop \
+		> debian/zz-usb-display/etc/xdg/autostart/usbdisplay-tray.desktop
+
+override_dh_installudev:
+	cp 99-usbdisplay.rules debian/zz-usb-display.usbdisplay.udev
+	dh_installudev --priority=99 --name=usbdisplay
+	rm -f debian/zz-usb-display.usbdisplay.udev
+
+override_dh_python3:
+	dh_python3 usr/lib/usbdisplay

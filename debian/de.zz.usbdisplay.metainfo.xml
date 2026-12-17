@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="addon">
+  <id>de.zz.usbdisplay</id>
+  <extends>org.freedesktop.hardware</extends>
+  <name>USBDisplay</name>
+  <summary>Linux sender for the pangn USBDisplay wireless presentation dongle</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>CC0-1.0</project_license>
+  <description>
+    <p>Share the screen and desktop audio to the receiver behind a pangn USBDisplay dongle (USB efef:0036). A tray app starts when the dongle is plugged in and sharing starts with a click on the dongle button.</p>
+  </description>
+  <provides>
+    <modalias>usb:vEFEFp0036d*</modalias>
+  </provides>
+</component>

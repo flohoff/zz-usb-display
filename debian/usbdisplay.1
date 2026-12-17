@@ -1,0 +1,77 @@
+.TH USBDISPLAY 1 "2026" "usbdisplay" "User Commands"
+.SH NAME
+usbdisplay \- send an X11 screen and audio to a pangn USBDisplay dongle
+.SH SYNOPSIS
+.B usbdisplay
+.RB { probe | watch | send | selftest }
+.RI [ options ]
+.SH DESCRIPTION
+Sends the screen as H.264 and desktop audio as MP3 to the receiver behind a
+pangn USBDisplay dongle (USB efef:0036) over its HID channel.
+.TP
+.B probe
+Poll the dongle once and print its status.
+.TP
+.B watch
+Print link state and dongle button changes.
+.TP
+.B send
+Connect and stream until stopped.
+.TP
+.B selftest
+Run against a fake dongle; no hardware needed.
+.SH OPTIONS
+.TP
+.BI \-\-dev " PATH"
+hidraw device (default: autodetect).
+.TP
+.BI \-\-display " DISPLAY"
+X display to capture.
+.TP
+.BI \-\-grab " WxH+X+Y"
+Source area (default: primary output).
+.TP
+.BI \-\-fps " N"
+Frame rate; overrides the receiver's request.
+.TP
+.BI \-\-res " 1..5"
+Resolution code; overrides the receiver's request.
+.TP
+.BI \-\-bitrate " MBIT"
+Video bitrate in Mbit/s (default 8).
+.TP
+.BI \-\-gop " SECONDS"
+Key frame interval (default 1).
+.TP
+.BI \-\-wait " SECONDS"
+How long to wait for the receiver (default 30).
+.TP
+.B \-\-audio
+Share audio: creates the sink "usbdisplay" and makes it the default output while running.
+.TP
+.BI \-\-audio\-source " NAME"
+Capture this PulseAudio/PipeWire source instead of the virtual sink.
+.TP
+.B \-\-no\-route
+With \-\-audio, leave the default output alone.
+.TP
+.BI \-\-audio\-delay " MS"
+Subtract MS from the audio timestamps.
+.TP
+.B \-\-no\-input
+No cursor position to the receiver, no key injection.
+.TP
+.B \-\-click\-stops
+Stop when the dongle button is clicked.
+.TP
+.B \-\-cli\-encoder
+Use plain ffmpeg x264; the dongle's key frame requests are then not honoured at once.
+.TP
+.B \-v
+Verbose.
+.SH FILES
+.TP
+.I /usr/share/doc/usbdisplay/PROTOCOL.md
+Protocol description.
+.SH SEE ALSO
+.BR usbdisplay\-tray (1)

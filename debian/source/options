@@ -1,0 +1,2 @@
+tar-ignore = cdrom-content
+tar-ignore = __pycache__

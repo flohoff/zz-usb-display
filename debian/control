@@ -1,0 +1,18 @@
+Source: zz-usb-display
+Section: video
+Priority: optional
+Maintainer: flo <f@zz.de>
+Build-Depends: debhelper-compat (= 13), dh-sequence-python3, python3, ffmpeg, python3-av, python3-numpy
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: zz-usb-display
+Architecture: all
+Depends: ${misc:Depends}, ${python3:Depends}, python3, ffmpeg, python3-av, python3-numpy,
+ python3-xlib, python3-gi, gir1.2-gtk-3.0, gir1.2-ayatanaappindicator3-0.1,
+ pulseaudio-utils, x11-xserver-utils, udev
+Description: Linux sender for the pangn USBDisplay wireless presentation dongle
+ Streams an X11 screen (H.264) and desktop audio (MP3) to the receiver
+ behind a pangn USBDisplay dongle (USB efef:0036) over its HID channel.
+ Includes a tray app (menu for frame rate, audio and input, dongle
+ button starts and stops sharing) that starts when the dongle is plugged in.

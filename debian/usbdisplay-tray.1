@@ -1,0 +1,33 @@
+.TH USBDISPLAY-TRAY 1 "2026" "usbdisplay" "User Commands"
+.SH NAME
+usbdisplay\-tray \- tray app for the pangn USBDisplay dongle
+.SH SYNOPSIS
+.B usbdisplay\-tray
+.RB [ \-\-exit\-on\-unplug ]
+.RB [ \-\-only\-if\-present ]
+.SH DESCRIPTION
+Shows a status icon with a menu: start or stop sharing, frame rate, audio sharing
+and mouse/keyboard input. A short click on the dongle button starts sharing, a
+click while sharing stops it. Sharing runs
+.BR usbdisplay (1)
+as a subprocess; changing a setting restarts a running session.
+.PP
+It starts when the dongle is plugged in (user service
+.IR usbdisplay\-tray.service )
+and at login if the dongle is already connected.
+.SH OPTIONS
+.TP
+.B \-\-exit\-on\-unplug
+Quit when the dongle is gone.
+.TP
+.B \-\-only\-if\-present
+Quit at once if no dongle is connected.
+.SH FILES
+.TP
+.I ~/.config/usbdisplay/config.json
+Settings: fps (0 = receiver default), audio, input.
+.TP
+.I ~/.cache/usbdisplay/sender.log
+Log of the last sharing session.
+.SH SEE ALSO
+.BR usbdisplay (1)
