@@ -1,0 +1,2 @@
+# /etc/udev/rules.d/99-usbdisplay.rules ; then: udevadm control --reload && replug
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="efef", ATTRS{idProduct}=="0036", MODE="0660", GROUP="plugdev"
