@@ -18,9 +18,10 @@ from enum import IntEnum
 
 import gi
 
+gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
 gi.require_version("AyatanaAppIndicator3", "0.1")
-from gi.repository import GLib, Gtk
+from gi.repository import GLib, Gdk, Gtk
 from gi.repository import AyatanaAppIndicator3 as AppIndicator
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -263,6 +264,8 @@ def main():
     ap.add_argument("--exit-on-unplug", action="store_true", help="quit when the dongle is gone")
     ap.add_argument("--only-if-present", action="store_true", help="quit at once if no dongle is connected")
     a = ap.parse_args()
+    if Gdk.Display.get_default() is None:
+        sys.exit(1)  # no display yet; service restarts
     lock = open(LOCK, "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
