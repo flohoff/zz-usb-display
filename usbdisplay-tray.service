@@ -1,5 +1,6 @@
 [Unit]
 Description=USBDisplay tray
+After=graphical-session.target
 StartLimitIntervalSec=120
 StartLimitBurst=20
 
